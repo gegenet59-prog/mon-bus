@@ -1309,6 +1309,55 @@ function perimeIlevia(x) {
   }
   return maintenant > modif + 3 * 3600000;
 }
+// Déviation terminée ? Ilevia ne dit jamais quand une déviation (manifestation…) finit : le message reste affiché.
+// Mais tant que des arrêts sont « non desservis », le flux des prochains passages n'y montre AUCUN passage en direct ;
+// dès que les bus y repassent, la déviation est finie. Règle : au moins 80 % des arrêts cités (et 2 au moins,
+// ou le seul arrêt cité) ont de nouveau des passages → le message est retiré. Si la vérification échoue, il reste.
+const normArret = t => normaliser(t.replace(/œ/gi, "oe").replace(/æ/gi, "ae"));
+// Un message peut avoir un bloc par sens (« ► En direction de Wattignies : les arrêts … ne sont pas desservis »)
+// ou un seul (« dans les deux sens »). On sort une liste de blocs { sens, noms } ; sens = null si tous les sens.
+function blocsNonDessertis(texte) {
+  const blocs = [];
+  for (const seg of texte.split("►")) {
+    const m = seg.match(/arr[êe]ts?\s+(.+?)\s+(?:ne sont pas|n['’]est pas)\s+desservis?/i);
+    if (!m) continue;
+    const d = seg.slice(0, m.index).match(/(?:en direction d(?:e|u|es|['’])\s*|vers\s+|dans le sens\s+)(?!les deux)([^:,.]+?)\s*[:,]/i);
+    blocs.push({ sens: d ? normArret(d[1]) : null,
+      noms: [...new Set(m[1].split(/\s*,\s*|\s+et\s+/i).map(normArret).filter(Boolean))] });
+  }
+  return blocs;
+}
+async function sansDeviationsFinies(msgs) {
+  const aVerifier = msgs.map(m => ({ m, blocs: blocsNonDessertis(m.texte) })).filter(x => x.blocs.length);
+  if (!aVerifier.length) return msgs;
+  const codes = [...new Set(aVerifier.map(x => x.m.lignes[0]))].filter(c => /^[A-Z0-9]+$/i.test(c));
+  let passages = {};   // ligne -> [{ arret, sens }] : passages en direct en ce moment (noms normalisés)
+  try {
+    const params = new URLSearchParams({ service: "WFS", version: "2.0.0", request: "GetFeature",
+      typeNames: "dsp_ilevia:prochains_passages", outputFormat: "application/json", count: "5000",
+      CQL_FILTER: `code_ligne IN (${codes.map(c => `'${c}'`).join(",")})` });
+    const data = await (await fetch(`${WFS}?${params}`)).json();
+    for (const f of data.features) (passages[f.properties.code_ligne] ||= []).push({ arret: normArret(f.properties.nom_station), sens: normArret(f.properties.sens_ligne || "") });
+  } catch { return msgs; }
+  const finies = new Set();
+  for (const { m, blocs } of aVerifier) {
+    const lignes = passages[m.lignes[0]] || [];
+    // finie seulement si CHAQUE bloc (chaque sens cité) est redevenu normal
+    const fini = blocs.every(({ sens, noms }) => {
+      // un sens cité qu'on retrouve parmi les terminus du flux (« Wattignies ») : on ne regarde que ces passages-là ;
+      // sinon (« sens C1B », boucle…) on regarde tous les passages de la ligne
+      // un sens nommé (« Gare Lille Flandres ») sans aucun passage dans le flux : on ne conclut rien, le message reste
+      const dansCeSens = sens ? lignes.filter(p => p.sens.includes(sens) || (p.sens && sens.includes(p.sens))) : [];
+      const sensCode = sens && /^[A-Z]*\d+[A-Z]?$/.test(sens);   // « C1B » : une boucle, pas un terminus
+      if (sens && !dansCeSens.length && !sensCode) return false;
+      const pris = dansCeSens.length ? dansCeSens : lignes;
+      const repasses = noms.filter(n => pris.some(p => p.arret === n || p.arret.includes(n) || n.includes(p.arret))).length;
+      return repasses >= Math.min(2, noms.length) && repasses * 5 >= noms.length * 4;
+    });
+    if (fini) finies.add(m);
+  }
+  return msgs.filter(m => !finies.has(m));
+}
 async function afficherPerturbations(r, lignes) {
   const base = new Set(lignes.map(l => l.replace(/^(C\d+)[AB]$/, "$1")));
   let msgs = [];
@@ -1340,6 +1389,7 @@ async function afficherPerturbations(r, lignes) {
         const code = (p.cible || "").split("::")[1]?.split(":")[0]?.replace(/^ME(\d)$/, "M$1");
         if (code && base.has(code)) msgs.push({ lignes: [code], texte: nettoyerMessage(sansBalises(p.message || "")) });
       }
+      msgs = await sansDeviationsFinies(msgs);
     }
   } catch { return; }
   if (!msgs.length || !$("trafic")) return;
