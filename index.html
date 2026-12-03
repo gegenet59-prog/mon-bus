@@ -1810,7 +1810,8 @@ function prochainTrajet(pi, k, pret, horaires) {
 
 // Plus court chemin. sources / cibles : { idArret: minutes à pied }. t0 : minutes depuis minuit du jour choisi.
 // horaires(pi) -> départs triés ; null = mode « plan seul » (attente fixe de 4 min, toutes les lignes)
-function calculerIti(sources, cibles, profil, t0, horaires) {
+// interdites : ensemble de codes de ligne à ne pas prendre (pour proposer d'autres façons d'y aller)
+function calculerIti(sources, cibles, profil, t0, horaires, interdites = null) {
   const R = ITI.reseau, lab = {}, file = [];
   const pousser = e => { let a = 0, b = file.length; while (a < b) { const m = (a + b) >> 1; if (file[m].cout < e.cout) a = m + 1; else b = m; } file.splice(a, 0, e); };
   const mettre = (id, e) => { const k = id + (e.apresMarche ? "|m" : ""); if (lab[k] && lab[k].cout <= e.cout) return; lab[k] = e; pousser({ ...e, id, k }); };
@@ -1834,6 +1835,7 @@ function calculerIti(sources, cibles, profil, t0, horaires) {
     for (const [pi, k] of ITI.parArret[e.id] || []) {
       const p = R.p[pi];
       if (k === p[2].length - 1) continue;
+      if (interdites && interdites.has(p[0])) continue;                        // « autre façon d'y aller » : ligne écartée
       if (e.etape?.type === "ligne" && R.p[e.etape.p][0] === p[0]) continue;   // pas remonter dans la même ligne
       const pret = e.t + (e.montees ? 1 : 0);                                   // 1 min pour changer de quai
       let dep, temps;                                                          // départ du 1er arrêt du trajet pris, et ses temps
@@ -2066,6 +2068,26 @@ async function lancerItineraire() {
   }
   if (!options.length) { zone.innerHTML = `<p class="aide">Aucune ligne ne relie ces deux endroits.</p>` + lienGoogle(pa, pb); return; }
   options.sort((x, y) => (y.prefere || 0) - (x.prefere || 0) || (x.habituel || 0) - (y.habituel || 0));
+  // 3 bis) d'autres façons d'y aller : on écarte la ligne du meilleur trajet et on recalcule ; puis on écarte aussi la
+  // 1re ligne de ce nouveau trajet, etc. (une ligne peut être en panne ou déviée sans que le plan le sache : on montre le choix.)
+  // Gardées si elles arrivent au plus 45 min après le meilleur ; 2 au maximum, la plus rapide d'abord.
+  const meilleurTrajet = options.reduce((m, o) => (o.arrivee ?? Infinity) < (m.arrivee ?? Infinity) ? o : m, options[0]);
+  const lignesDe = o => o.etapes.filter(x => x.type === "ligne").map(x => ITI.reseau.p[x.p][0]);   // numéros de ligne du plan
+  const nomLigneIti = n => { const c = ITI.reseau.l[n][0]; return /^M\d$/.test(c) ? "Métro " + c.slice(1) : /^T/.test(c) ? "Tram " + c : "ligne " + c; };
+  const alternatives = [], ecartees = new Set(lignesDe(meilleurTrajet).slice(0, 1));
+  for (let essai = 0; essai < 4; essai++) {
+    const r = calculerIti(sources, cibles, PROFILS[1], t0, horaires, ecartees);
+    if (!r) break;
+    const sig = signature(r), premiere = lignesDe(r)[0];
+    if (!vus.has(sig)) {
+      const o = chronometrer({ ...r, sig, noms: [`🔀 Autre façon, sans ${[...ecartees].map(nomLigneIti).join(" ni ")}`], alternative: true }, t0, horaires);
+      if (o.arrivee !== null && o.arrivee <= meilleurTrajet.arrivee + 45) { vus.add(sig); alternatives.push(o); }
+    }
+    if (premiere === undefined || ecartees.has(premiere)) break;
+    ecartees.add(premiere);
+  }
+  alternatives.sort((x, y) => x.arrivee - y.arrivee);
+  options.push(...alternatives.slice(0, 2));
   // 4) au départ d'une position ou d'une adresse : le meilleur trajet depuis chaque arrêt à moins de 300 m
   const depuisProches = [];
   if (a.la) {

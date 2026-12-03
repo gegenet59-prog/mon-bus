@@ -13,11 +13,12 @@ const TEXTE_UN_SENS = "Actuellement, en raison de difficulté de circulation, vo
 async function scenario(nav, nom, passagesDeviees, texte = TEXTE) {   // passagesDeviees : liste des arrêts déviés qui ont des passages, ou "erreur"
   const page = await (await nav.newContext({ viewport: { width: 390, height: 780 }, timezoneId: "Europe/Paris" })).newPage();
   const erreurs = []; page.on("pageerror", e => erreurs.push(String(e)));
-  await page.clock.install({ time: new Date("2026-11-09T21:00:00+01:00") });
+  const soir = new Date(); soir.setHours(21, 0, 0, 0);   // 21h aujourd'hui : les horaires locaux couvrent aujourd'hui et demain
+  await page.clock.install({ time: soir });
   await page.route(/geoserver\/wfs/, r => {
     const u = decodeURIComponent(r.request().url().replace(/\+/g, " "));
     if (u.includes("perturbations")) return r.fulfill({ contentType: "application/json", body: JSON.stringify({ type: "FeatureCollection", features: [
-      { type: "Feature", properties: { type_perturbation: "Information", cible: "ILEVIA:LineRef::C1:LOC", message: texte, date_modification: "2026-11-09T11:00:00Z", heure_fin_prevue: "2026-11-10T20:00:00Z" } }] }) });
+      { type: "Feature", properties: { type_perturbation: "Information", cible: "ILEVIA:LineRef::C1:LOC", message: texte, date_modification: new Date(Date.now() - 3600000).toISOString(), heure_fin_prevue: new Date(Date.now() + 86400000).toISOString() } }] }) });
     if (u.includes("code_ligne IN")) {
       if (passagesDeviees === "erreur") return r.abort();
       return r.fulfill({ contentType: "application/json", body: JSON.stringify({ type: "FeatureCollection", features: [passage("WAGNER"), passage("FULTON"), ...passagesDeviees.map(x => typeof x === "string" ? passage(x) : passage(...x))] }) });
