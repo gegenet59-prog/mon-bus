@@ -9,8 +9,9 @@ const BASE = process.argv[2] || "http://localhost:8765/";
   const nav = await chromium.launch();
   const page = await (await nav.newContext({ viewport: { width: 390, height: 780 }, timezoneId: "Europe/Paris" })).newPage();
   const erreurs = []; page.on("pageerror", e => erreurs.push(String(e)));
-  // Horloge fixée au lundi 9 nov. 2026, 21h : c'est un jour couvert par les horaires de la copie locale (la nuit, GitHub régénère horaires/)
-  await page.clock.install({ time: new Date("2026-11-09T21:00:00+01:00") });
+  // Horloge fixée à 21h aujourd'hui : les horaires de la copie locale couvrent aujourd'hui et demain (python3 scripts/build_ville.py LILLE <gtfs.zip>)
+  const soir = new Date(); soir.setHours(21, 0, 0, 0);
+  await page.clock.install({ time: soir });
   await page.goto(BASE); await page.evaluate(() => localStorage.setItem("ville", "LILLE")); await page.reload();
   const prevus = await page.evaluate(async () => {
     const f = await chargerCompact("lille", "866"), n = new Date();
@@ -20,7 +21,7 @@ const BASE = process.argv[2] || "http://localhost:8765/";
   });
   if (prevus.length < 3) { console.log("⚠️ pas assez de passages prévus de la 14 dans les 2 prochaines heures pour tester", prevus.length); await nav.close(); process.exit(2); }
   const [a, b, c] = prevus;
-  const heure = (min, decalage) => new Date(Date.UTC(2026, 10, 9, 0, min + decalage)).toISOString().slice(0, 19) + "Z";   // lundi 9 nov. 2026
+  const heure = (min, decalage) => new Date(Date.UTC(soir.getFullYear(), soir.getMonth(), soir.getDate(), 0, min + decalage)).toISOString().slice(0, 19) + "Z";   // aujourd'hui, heure de Paris écrite avec un « Z »
   const feat = (x, dec) => ({ type: "Feature", properties: { nom_station: "LILLE PORTE D'ARRAS", code_ligne: x.ligne, sens_ligne: x.sens.toUpperCase(), code_arret_physique: x.quai, heure_estimee_depart: heure(x.min, dec) } });
   await page.route(/geoserver\/wfs.*prochains_passages/, r => r.fulfill({ contentType: "application/json", body: JSON.stringify({ type: "FeatureCollection", features: [feat(a, 5), feat(b, 2), feat(c, -2)] }) }));
   await page.fill("#question", "14 Porte d'Arras"); await page.press("#question", "Enter"); await page.waitForTimeout(3500);
